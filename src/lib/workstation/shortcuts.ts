@@ -5,6 +5,7 @@ export type Command = {
   label: string;
   scope: "chart" | "workstation";
   binding: string | null;
+  mouseBinding?: string;
   tool?: Tool;
 };
 export const commands: Command[] = [
@@ -20,6 +21,7 @@ export const commands: Command[] = [
     ["target", "Planned target", null], ["exit", "Planned exit", null],
   ] as [Tool, string, string | null][]).map(([tool, label, binding]) => ({
     id: `tool.${tool}`, label, binding, tool, scope: "chart" as const,
+    mouseBinding: tool === "measure" ? "Shift+MouseLeft" : undefined,
   })),
   { id: "chart.fullscreen", label: "Fullscreen active chart", scope: "chart", binding: "F" },
   { id: "workspace.focus", label: "Focus chart workspace", scope: "chart", binding: "Shift+F" },
@@ -42,14 +44,33 @@ export const commands: Command[] = [
   { id: "chart.comparison", label: "Toggle index comparison", scope: "chart", binding: "Shift+I" },
 ];
 
-export type ShortcutPreferences = { version: 1; enabled: boolean; singleKeys: boolean; bindings: Record<string, string | null> };
-export const defaultShortcuts = (): ShortcutPreferences => ({ version: 1, enabled: true, singleKeys: true, bindings: Object.fromEntries(commands.map(c => [c.id, c.binding])) });
+type Bindings = Record<string, string | null>;
+export type ShortcutPreferences = { version: 1; enabled: boolean; singleKeys: boolean; bindings: Bindings; mouseBindings: Bindings };
+export type BindingSlot = "bindings" | "mouseBindings";
+export const defaultShortcuts = (): ShortcutPreferences => ({
+  version: 1, enabled: true, singleKeys: true,
+  bindings: Object.fromEntries(commands.map(c => [c.id, c.binding])),
+  mouseBindings: Object.fromEntries(commands.map(c => [c.id, c.mouseBinding ?? null])),
+});
+type Modifiers = Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "altKey" | "shiftKey">;
+type MouseInput = Modifiers & Pick<MouseEvent, "button">;
+function withModifiers(event: Modifiers, key: string) {
+  return [event.ctrlKey || event.metaKey ? "Mod" : "", event.altKey ? "Alt" : "", event.shiftKey && key !== "?" ? "Shift" : "", key].filter(Boolean).join("+");
+}
+export function mouseBinding(event: MouseInput): string | null {
+  const button = ["MouseLeft", "MouseMiddle", "MouseRight"][event.button];
+  return button ? withModifiers(event, button) : null;
+}
+function mouseBindingProblem(binding: string) {
+  if (binding === "MouseLeft") return "Left click is reserved for chart interaction. Add Shift, Ctrl / Cmd or Alt.";
+  return /^(Mod\+)?(Alt\+)?(Shift\+)?Mouse(Left|Middle|Right)$/.test(binding) ? null : "Choose a left, middle or right click.";
+}
 type KeyEvent = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "isComposing">;
 export function keyBinding(event: KeyEvent): string | null {
   if (event.isComposing || ["Control", "Meta", "Alt", "Shift", "Dead", "Process", "Unidentified"].includes(event.key)) return null;
   const key = event.key.length === 1 ? event.key.toUpperCase() : event.key;
   // '?' already encodes Shift on keyboards where it is needed; respect the produced character.
-  return [event.ctrlKey || event.metaKey ? "Mod" : "", event.altKey ? "Alt" : "", event.shiftKey && key !== "?" ? "Shift" : "", key].filter(Boolean).join("+");
+  return withModifiers(event, key);
 }
 export function isCharacterBinding(binding: string) { return !binding.includes("Mod+") && !binding.includes("Alt+") && binding.split("+").at(-1)?.length === 1; }
 export function bindingProblem(binding: string): string | null {
@@ -58,10 +79,10 @@ export function bindingProblem(binding: string): string | null {
   if (binding === "Enter" || binding === "Shift+Enter") return "Enter is reserved for activating controls. Add Ctrl / Cmd or choose another key.";
   return null;
 }
-export function bindingConflict(id: string, binding: string, preferences: ShortcutPreferences): string | null {
-  const invalid = bindingProblem(binding);
+export function bindingConflict(id: string, binding: string, preferences: ShortcutPreferences, slot: BindingSlot = "bindings"): string | null {
+  const invalid = slot === "mouseBindings" ? mouseBindingProblem(binding) : bindingProblem(binding);
   if (invalid) return invalid;
-  const duplicate = commands.find(c => c.id !== id && preferences.bindings[c.id] === binding);
+  const duplicate = commands.find(c => c.id !== id && preferences[slot][c.id] === binding);
   return duplicate ? `Already assigned to ${duplicate.label}. Clear or change that binding first.` : null;
 }
 export function restoreShortcuts(value: unknown): ShortcutPreferences {
@@ -82,7 +103,22 @@ export function restoreShortcuts(value: unknown): ShortcutPreferences {
     bindings[command.id] = typeof candidate === "string" && !bindingProblem(candidate) && !used.has(candidate) && !defaultConflict ? candidate : null;
     if (bindings[command.id]) used.add(bindings[command.id]!);
   }
-  return { version: 1, enabled: saved.enabled !== false, singleKeys: saved.singleKeys !== false, bindings };
+  // Restore explicit assignments (including clears) before filling missing mouse defaults.
+  const mouseBindings: Bindings = {};
+  const usedMouse = new Set<string>();
+  for (const { id } of commands) {
+    const binding = saved.mouseBindings?.[id];
+    if (binding === undefined) continue;
+    mouseBindings[id] = null;
+    if (typeof binding === "string" && !mouseBindingProblem(binding) && !usedMouse.has(binding)) {
+      mouseBindings[id] = binding;
+      usedMouse.add(binding);
+    }
+  }
+  for (const { id, mouseBinding } of commands) {
+    if (mouseBindings[id] === undefined) mouseBindings[id] = mouseBinding && !usedMouse.has(mouseBinding) ? mouseBinding : null;
+  }
+  return { version: 1, enabled: saved.enabled !== false, singleKeys: saved.singleKeys !== false, bindings, mouseBindings };
 }
 export function matchCommand(event: KeyEvent, preferences: ShortcutPreferences, scope: "chart" | "workstation") {
   if (!preferences.enabled) return undefined;
@@ -90,7 +126,19 @@ export function matchCommand(event: KeyEvent, preferences: ShortcutPreferences, 
   if (!binding || (!preferences.singleKeys && isCharacterBinding(binding))) return undefined;
   return commands.find(c => preferences.bindings[c.id] === binding && (c.scope === "workstation" || scope === "chart"));
 }
-export function shortcutLabel(binding?: string | null) { return binding?.replace("Mod", "Ctrl / Cmd").replace("ArrowUp", "↑").replace("ArrowDown", "↓").replaceAll("+", " + ") ?? "Unassigned"; }
+export function matchMouseCommand(event: MouseInput, preferences: ShortcutPreferences) {
+  if (!preferences.enabled) return undefined;
+  const binding = mouseBinding(event);
+  if (!binding || binding === "MouseLeft") return undefined;
+  return commands.find(c => preferences.mouseBindings[c.id] === binding);
+}
+export function shortcutLabel(binding?: string | null) {
+  return binding?.replace("Mod", "Ctrl / Cmd").replace("ArrowUp", "↑").replace("ArrowDown", "↓")
+    .replace(/Mouse(Left|Middle|Right)$/, "$1 Click").replaceAll("+", " + ") ?? "Unassigned";
+}
+export function commandShortcuts(id: string, preferences: ShortcutPreferences) {
+  return [preferences.bindings[id], preferences.mouseBindings[id]].filter(Boolean).map(shortcutLabel).join(" or ");
+}
 export function typingTarget(target: EventTarget | null) {
   return target instanceof Element && !!target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="combobox"]');
 }

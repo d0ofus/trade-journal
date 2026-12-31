@@ -1,6 +1,7 @@
 import { showTakeaways } from "./review-helpers";
 import { expect, test, Page } from "@playwright/test";
-import { defaultPreferences } from "../../src/lib/workstation/types";
+import { defaultPreferences, type TradeDocument } from "../../src/lib/workstation/types";
+import { DEMO_PREFIX } from "../../src/lib/workstation/demo";
 
 async function open(page: Page) {
   const errors: string[] = [], requests: string[] = [];
@@ -16,6 +17,101 @@ async function settings(page: Page) {
   await page.getByRole("button", { name: "Keyboard shortcuts", exact: false }).click();
   return page.getByRole("dialog", { name: "Keyboard shortcuts", exact: true });
 }
+test("Shift+left click anchors a measurement on the clicked chart and supports cancellation and fullscreen", async ({ page }) => {
+  const { errors, requests } = await open(page);
+  const chart = page.locator(".ws-chart").nth(1), plot = chart.locator(".ws-plot");
+  const measure = page.getByRole("button", { name: "Price & time measurement", exact: true });
+  const measurements = () => page.evaluate(key => {
+    const doc = JSON.parse(localStorage.getItem(key) ?? "null") as TradeDocument | null;
+    return doc?.drawings.filter(d => d.tool === "measure") ?? [];
+  }, DEMO_PREFIX + "demo-nvda");
+  const start = { x: 135, y: 80 }, end = { x: 245, y: 130 };
+  await expect(measure).toHaveAttribute("title", /M or Shift \+ Left Click/);
+  await plot.click({ position: start, modifiers: ["Shift"] });
+  await expect(chart).toBeFocused();
+  await expect(measure).toHaveAttribute("aria-pressed", "true");
+  await plot.hover({ position: end });
+  await page.keyboard.press("Escape");
+  await expect(measure).toHaveAttribute("aria-pressed", "false");
+  await plot.click({ position: start, modifiers: ["Shift"] });
+  await plot.click({ position: end });
+  await expect.poll(measurements).toHaveLength(1);
+  const [first] = await measurements();
+  expect(first.panel).toBe(await chart.getAttribute("data-chart-id"));
+  expect(first.points).toHaveLength(2);
+  expect(first.points[0].price).toBeGreaterThan(first.points[1].price);
+  await expect(measure).toHaveAttribute("aria-pressed", "false");
+  await chart.focus(); await page.keyboard.press("f");
+  await expect(chart).toHaveClass(/ws-chart-fullscreen/);
+  await plot.click({ position: start, modifiers: ["Shift"] });
+  await plot.click({ position: end, modifiers: ["Shift"] });
+  await expect.poll(measurements).toHaveLength(2);
+  await page.keyboard.press("m");
+  await expect(measure).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(chart).toHaveClass(/ws-chart-fullscreen/);
+  expect(errors).toEqual([]); expect(requests).toEqual([]);
+});
+
+test("mouse shortcuts record, conflict, persist, dispatch and reset independently of keys", async ({ page }) => {
+  const { errors } = await open(page);
+  const dialog = await settings(page);
+  const mouse = dialog.getByRole("button", { name: "Set mouse shortcut for Horizontal ray", exact: true });
+  const keyboard = dialog.getByRole("button", { name: "Set shortcut for Horizontal ray", exact: true });
+  const close = () => dialog.getByRole("button", { name: "Close dialog" }).click();
+  await mouse.click(); await mouse.click();
+  await expect(dialog.getByRole("status")).toContainText("reserved");
+  await mouse.click({ modifiers: ["Shift"] });
+  await expect(dialog.getByRole("status")).toContainText("Already assigned to Price & time measurement");
+  await mouse.evaluate(node => node.addEventListener("contextmenu", event => {
+    node.setAttribute("data-menu-prevented", String(event.defaultPrevented));
+  }));
+  await mouse.click({ button: "right" });
+  await expect(mouse).toHaveAttribute("data-menu-prevented", "true");
+  await expect(mouse).toContainText("Right Click");
+  await expect(keyboard).toContainText("R");
+  const fullscreen = dialog.getByRole("button", { name: "Set mouse shortcut for Fullscreen active chart", exact: true });
+  await fullscreen.click(); await fullscreen.click({ button: "middle", modifiers: ["Alt"] });
+  await expect(fullscreen).toContainText("Alt + Middle Click");
+  await dialog.getByLabel("Search keyboard shortcuts").fill("right click");
+  await expect(dialog.locator(".ws-key-row")).toHaveCount(1);
+  await dialog.getByLabel("Enable single-letter shortcuts").uncheck();
+  await close(); await page.reload();
+  const chart = page.locator(".ws-chart").first(), plot = chart.locator(".ws-plot");
+  await expect(chart).toHaveAttribute("data-visible-from", /\d+/);
+  const ray = page.getByRole("button", { name: "Horizontal ray", exact: true });
+  await expect(ray).toHaveAttribute("title", /R or Right Click/);
+  const position = { x: 180, y: 105 };
+  await plot.evaluate(node => node.addEventListener("contextmenu", event => {
+    node.setAttribute("data-menu-prevented", String(event.defaultPrevented));
+  }));
+  await plot.click({ button: "right", position });
+  await expect(plot).toHaveAttribute("data-menu-prevented", "true");
+  await expect(page.locator(".ws-drawing-properties")).toBeVisible();
+  await plot.click({ button: "right", modifiers: ["Alt"], position });
+  await expect(plot).toHaveAttribute("data-menu-prevented", "false");
+  await plot.click({ button: "middle", modifiers: ["Alt"], position });
+  await expect(chart).toHaveClass(/ws-chart-fullscreen/);
+  await plot.click({ button: "middle", modifiers: ["Alt"], position });
+  await expect(chart).not.toHaveClass(/ws-chart-fullscreen/);
+  await settings(page);
+  await dialog.getByRole("button", { name: "Clear mouse shortcut for Horizontal ray" }).click();
+  await expect(mouse).toContainText("Unassigned");
+  const measure = dialog.getByRole("button", { name: "Set mouse shortcut for Price & time measurement", exact: true });
+  await measure.click(); await measure.click({ modifiers: ["Control"] });
+  await expect(measure).toContainText("Ctrl / Cmd + Left Click");
+  await dialog.getByRole("button", { name: "Reset mouse shortcut for Price & time measurement" }).click();
+  await expect(measure).toContainText("Shift + Left Click");
+  await dialog.getByLabel("Enable keyboard shortcuts", { exact: true }).uncheck();
+  await close();
+  await plot.click({ modifiers: ["Shift"], position });
+  await expect(page.getByRole("button", { name: "Price & time measurement", exact: true })).toHaveAttribute("aria-pressed", "false");
+  await settings(page);
+  await dialog.getByRole("button", { name: "Reset all shortcuts" }).click();
+  await expect(fullscreen).toContainText("Unassigned");
+  await expect(measure).toContainText("Shift + Left Click");
+  expect(errors).toEqual([]);
+});
 test("Shift+J toggles Journal without leaving normal, Focus or fullscreen mode", async ({ page }) => {
   const { errors } = await open(page);
   const chart = page.locator(".ws-chart").first(), journal = page.locator(".ws-notion-review");

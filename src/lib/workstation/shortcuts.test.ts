@@ -1,8 +1,40 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bindingConflict, defaultShortcuts, keyBinding, matchCommand, restoreShortcuts } from "./shortcuts";
+import { bindingConflict, commandShortcuts, defaultShortcuts, keyBinding, matchCommand, matchMouseCommand, mouseBinding, restoreShortcuts } from "./shortcuts";
 
 const key = (value: string, modifiers = {}) => ({ key: value, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...modifiers });
+test("mouse bindings coexist with keyboard preferences and match exact modifiers", () => {
+  const click = { ...key("", { shiftKey: true }), button: 0 };
+  const prefs = defaultShortcuts();
+  assert.equal(commandShortcuts("tool.measure", prefs), "M or Shift + Left Click");
+  assert.equal(matchMouseCommand(click, prefs)?.tool, "measure");
+  assert.equal(matchCommand(key("m"), prefs, "chart")?.tool, "measure");
+  assert.equal(matchMouseCommand({ ...click, altKey: true }, prefs), undefined);
+  assert.equal(mouseBinding({ ...click, button: 1, ctrlKey: true }), "Mod+Shift+MouseMiddle");
+  assert.equal(mouseBinding({ ...click, button: 2, metaKey: true, altKey: true }), "Mod+Alt+Shift+MouseRight");
+  assert.equal(mouseBinding({ ...click, button: 3 }), null);
+  assert.match(bindingConflict("tool.ray", "Shift+MouseLeft", prefs, "mouseBindings")!, /Already assigned/);
+  assert.match(bindingConflict("tool.ray", "MouseLeft", prefs, "mouseBindings")!, /reserved/);
+  prefs.singleKeys = false;
+  assert.equal(matchMouseCommand(click, prefs)?.tool, "measure");
+  prefs.enabled = false;
+  assert.equal(matchMouseCommand(click, prefs), undefined);
+});
+test("legacy preferences gain mouse defaults while explicit clears and reassigned clicks survive restore", () => {
+  const legacy = restoreShortcuts({ version: 1, bindings: { "tool.measure": "Y" } });
+  assert.equal(commandShortcuts("tool.measure", legacy), "Y or Shift + Left Click");
+  const custom = restoreShortcuts({ version: 1, mouseBindings: {
+    "chart.fit": "Shift+MouseLeft", "chart.date": "MouseMiddle", "panel.journal": "MouseRight",
+    "trade.next": "MouseRight", "tool.ray": "MouseLeft", "tool.text": "Shift+M",
+  } });
+  assert.equal(custom.mouseBindings["tool.measure"], null);
+  assert.equal(custom.mouseBindings["chart.fit"], "Shift+MouseLeft");
+  assert.equal(custom.mouseBindings["chart.date"], "MouseMiddle");
+  assert.equal(custom.mouseBindings["panel.journal"], "MouseRight");
+  for (const id of ["trade.next", "tool.ray", "tool.text"]) assert.equal(custom.mouseBindings[id], null);
+  custom.mouseBindings["chart.fit"] = null;
+  assert.deepEqual(restoreShortcuts(custom), custom);
+});
 test("Journal toggle is available across the workstation and preserves custom assignments", () => {
   const event = key("J", { shiftKey: true });
   for (const scope of ["chart", "workstation"] as const) assert.equal(matchCommand(event, defaultShortcuts(), scope)?.id, "panel.journal");

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   AutoscaleInfo,
   CandlestickSeries,
@@ -50,6 +50,7 @@ import { Hit, hitAt, PaintOptions, paintChart } from "./chart-paint";
 import { translateMeasurement } from "@/lib/workstation/measurement-drag";
 import { volumeColor } from "@/lib/workstation/volume-style";
 import { drawingStyleFor } from "@/lib/workstation/drawing-style";
+import { matchMouseCommand, type ShortcutPreferences } from "@/lib/workstation/shortcuts";
 import {
   ChartDateTarget,
   dateTargetAnchor,
@@ -89,6 +90,8 @@ type Props = {
   selected: string | null;
   selectedExecution: string | null;
   tool: Tool;
+  shortcuts?: ShortcutPreferences;
+  onCommand: (id: string) => void;
   replay: number | null;
   active: boolean;
   onActive: () => void;
@@ -246,6 +249,7 @@ export function TradeChart(input: Props) {
     draft = useRef<Drawing | null>(null),
     drag = useRef<{ drawing: Drawing; point?: number; resizeNote?: { startX: number; width: number; direction: 1 | -1 }; offset?: { x: number; y: number }; whole?: { start: { x: number; y: number }; candles: Candle[] } } | null>(null);
   const previewPin = useRef<string | null>(null), touchPin = useRef<string | null>(null);
+  const shortcutButton = useRef<number | null>(null);
   const dimensions = useRef({ width: 0, height: 0 }),
     currentInterval = useRef<Interval>(props.panel.interval),
     currentSession = useRef(props.trade.chartSession),
@@ -1376,13 +1380,18 @@ export function TradeChart(input: Props) {
     beforeEntry,
     props.replay,
   ]);
-  useEffect(() => {
+  const resetInteraction = useCallback(() => {
     pending.current = null;
     draft.current = null;
     drag.current = null;
     previewPin.current = null; touchPin.current = null;
     paintRef.current();
-  }, [props.tool, props.trade.id, props.trade.timeInterpretationVersion, props.panel.interval, props.trade.chartSession, props.panel.benchmark, props.panel.benchmarkMode, benchmark.ready, benchmark.splitAdjustment, beforeEntry, props.replay, props.temporarilyHiddenIds, result.splitAdjustment, loading, failure, rvolSettings.enabled]);
+  }, []);
+  useEffect(resetInteraction, [resetInteraction, props.trade.id, props.trade.timeInterpretationVersion, props.panel.interval, props.trade.chartSession, props.panel.benchmark, props.panel.benchmarkMode, benchmark.ready, benchmark.splitAdjustment, beforeEntry, props.replay, props.temporarilyHiddenIds, result.splitAdjustment, loading, failure, rvolSettings.enabled]);
+  useEffect(() => {
+    // A mouse shortcut can place the first point before the new tool prop arrives.
+    if (!pending.current || draft.current?.tool !== props.tool) resetInteraction();
+  }, [props.tool, resetInteraction]);
 
   const pointer = (event: React.PointerEvent) => {
     const rect = host.current!.getBoundingClientRect();
@@ -1431,25 +1440,31 @@ export function TradeChart(input: Props) {
         : Math.round(price * 10000) / 10000,
     };
   };
-  const makeDrawing = (points: Point[], target?: Drawing["target"]): Drawing => ({
+  const makeDrawing = (tool: Drawing["tool"], points: Point[], target?: Drawing["target"]): Drawing => ({
     id: crypto.randomUUID(),
-    tool: props.tool === "cursor" ? "text" : props.tool,
+    tool,
     points,
     ...(target ? { target } : {}),
     text: "",
-    ...drawingStyleFor(props.tool === "cursor" ? "text" : props.tool, props.preferences.drawingStyles),
+    ...drawingStyleFor(tool, props.preferences.drawingStyles),
     locked: false,
     hidden: false,
     panel: props.panel.id,
     createdAt: props.replay ?? Date.now() / 1000,
   });
   const down = (event: React.PointerEvent<HTMLDivElement>) => {
+    // Windows can deliver contextmenu after auxclick. Retain the match for both events.
+    shortcutButton.current = null;
+    const command = props.shortcuts && !props.captureLocked && event.pointerType === "mouse" && !event.defaultPrevented &&
+      !(event.target as Element).closest("button,input,select,textarea,a,[contenteditable],[role=dialog]")
+      ? matchMouseCommand(event, props.shortcuts) : undefined;
+    if (event.button !== 0 && !command) return;
     paneGesture.current = 0;
     focusedWindow.current = null;
     focusedTarget.current = null;
     clickGesture.current = null;
     props.onActive();
-    if (!dataReady.current || loading || failure || event.button !== 0) return;
+    if (!dataReady.current || loading || failure) return;
     const pos = pointer(event);
     const symbol = props.panel.benchmark;
     const benchmarkTarget = symbol === "SPY" || symbol === "QQQ" ? { kind: "benchmark" as const, symbol } : undefined;
@@ -1457,8 +1472,22 @@ export function TradeChart(input: Props) {
     const target = primary && insideDrawingPane(pos, primary) ? undefined : index && insideDrawingPane(pos, index) ? benchmarkTarget : null;
     // Native separator hit areas overlap the neighboring pane canvas.
     const separator = chart.current && host.current && pos.x >= 0 && pos.x < dimensions.current.width ? chart.current.panes().slice(1).find(p => { const bounds = drawingPane(chart.current!, p, host.current!); return bounds && pos.y >= bounds.top - 7 && pos.y < bounds.top + 3; }) : undefined;
-    if (separator) { paneGesture.current = separator.paneIndex(); pending.current = null; draft.current = null; drag.current = null; return; }
+    if (separator) {
+      if (event.button === 0) { paneGesture.current = separator.paneIndex(); pending.current = null; draft.current = null; drag.current = null; }
+      return;
+    }
     if (target === null) return;
+    const tool = command ? command.tool : props.tool;
+    if (tool && tool !== "cursor" && (props.trade.stale || target && !supportsBenchmarkDrawing(tool))) return;
+    if (command) {
+      shortcutButton.current = event.button;
+      event.preventDefault();
+      event.stopPropagation();
+      // Repeating the same shortcut should finish the pending drawing, not restart it.
+      if (!tool || !pending.current || tool !== draft.current?.tool) props.onCommand(command.id);
+      if (tool === "cursor") return;
+    }
+    if (!tool) return;
     const displayed = new Map(props.currentDrawings().map(drawing => [drawing.id, drawing]));
     const hit = hitAt(hits.current.filter(h => { const drawing = displayed.get(h.id); return h.kind === "execution" ? !target : !!drawing && matchesDrawingTarget(drawing, target); }), pos);
     if (event.pointerType === "touch") {
@@ -1466,7 +1495,7 @@ export function TradeChart(input: Props) {
       touchPin.current = pin && touchPin.current !== pin.id ? pin.id : null;
       previewPin.current = touchPin.current; paintRef.current();
     }
-    if (props.tool === "cursor") {
+    if (tool === "cursor") {
       if (hit) {
         event.preventDefault();
         event.stopPropagation();
@@ -1523,7 +1552,6 @@ export function TradeChart(input: Props) {
       }
       return;
     }
-    if (props.trade.stale || target && !supportsBenchmarkDrawing(props.tool)) return;
     event.preventDefault();
     event.stopPropagation();
     const point = pointAt(pos, false, target);
@@ -1535,15 +1563,15 @@ export function TradeChart(input: Props) {
       "measure",
       "long",
       "short",
-    ].includes(props.tool);
+    ].includes(tool);
     if (twoPoint && !pending.current) {
       pending.current = point;
-      draft.current = makeDrawing([point, point]);
+      draft.current = makeDrawing(tool, [point, point], target);
       paintRef.current();
       return;
     }
     const drawing = makeDrawing(
-      pending.current ? [pending.current, point] : [point], target,
+      tool, pending.current ? [pending.current, point] : [point], target,
     );
     if (drawing.tool === "long" || drawing.tool === "short") {
       const direction = drawing.tool === "long" ? 1 : -1;
@@ -1788,9 +1816,16 @@ export function TradeChart(input: Props) {
           props.onActive();
         }}
         onPointerDownCapture={down}
+        onContextMenuCapture={event => {
+          if (shortcutButton.current === event.button) event.preventDefault();
+        }}
+        onAuxClickCapture={event => {
+          if (shortcutButton.current === event.button) event.preventDefault();
+        }}
         onPointerMoveCapture={move}
         onPointerLeave={() => { if (!container.current?.querySelector("[data-pin-target]:focus-visible")) { previewPin.current = touchPin.current; paintRef.current(); } }}
         onDoubleClick={event => {
+          if (shortcutButton.current === event.button) return;
           const rect = host.current!.getBoundingClientRect();
           const hit = hitAt(hits.current, { x: event.clientX - rect.left, y: event.clientY - rect.top });
           const drawing = props.drawings.find(d => d.id === hit?.id);

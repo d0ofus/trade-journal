@@ -156,7 +156,7 @@ import { ConnectedReviewEditor, ConnectedSaveStatus } from "./review-editor";
 import { DrawingCoordinates } from "./drawing-coordinates";
 import { applyWorkspaceVisibility, reviewPanelIds, syncFocusDock, type FocusDockState } from "./workspace-layout";
 import { ChartDateTarget, restoredDateLink } from "@/lib/workstation/date-link";
-import { commands, defaultShortcuts, matchCommand, shortcutLabel, typingTarget } from "@/lib/workstation/shortcuts";
+import { commands, commandShortcuts, defaultShortcuts, matchCommand, typingTarget } from "@/lib/workstation/shortcuts";
 import { ShortcutSettings, useShortcutPreferences } from "./shortcut-settings";
 import { useAppearance } from "@/lib/workstation/appearance";
 import { useApplicationShell } from "@/components/application-shell";
@@ -779,8 +779,8 @@ export function TradesWorkstation({
     return panels.map(id => benchmarkAdjustments[id]).find(record => record?.tradeKey === `${trade?.id}:${trade?.timeInterpretationVersion ?? ""}` && record.context?.ready && record.context.symbol === drawing.target?.symbol)?.context;
   };
   const titleFor = (id: string, label: string) => {
-    const binding = shortcuts.value.bindings[id];
-    return `${label}${binding ? ` (${shortcutLabel(binding)})` : ""}`;
+    const bindings = commandShortcuts(id, shortcuts.value);
+    return bindings ? `${label} (${bindings})` : label;
   };
   const runCommand = (id: string, chartId = activeChart) => {
     const journalPanel = dock.current?.getPanel("journal");
@@ -1516,6 +1516,8 @@ export function TradesWorkstation({
               selected={selectedDrawing}
               selectedExecution={selectedExecution}
               tool={tool}
+              shortcuts={modal || viewingEvidence ? undefined : shortcuts.value}
+              onCommand={id => runCommand(id, panel.id)}
               replay={replay}
               active={activeChart === panel.id}
               fullscreen={fullscreenChart === panel.id}
@@ -1810,7 +1812,7 @@ export function TradesWorkstation({
       retry={() => void persistence.retry()}
       reload={() => void persistence.reload()}
       onSaveNext={() => runCommand("review.next")}
-      saveNextShortcut={shortcutLabel(shortcuts.value.bindings["review.next"])}
+      saveNextShortcut={commandShortcuts("review.next", shortcuts.value)}
       onEvidence={section => void capture("attach", section)}
       onImage={section => { if (!trade.stale) { imageGeneration.current++; setImageDestination(section); setModal("image"); } }}
       onComparePeers={openPeers}
@@ -2561,7 +2563,7 @@ export function TradesWorkstation({
       )}
       {modal === "settings" && (
         <Modal title="Chart settings" onClose={closeModal}>
-          <button className="ws-key-entry" onClick={() => setModal("shortcuts")}>Keyboard shortcuts <kbd>?</kbd></button>
+          <button className="ws-key-entry" onClick={() => setModal("shortcuts")}>Keyboard shortcuts <kbd>{commandShortcuts("shortcuts.help", shortcuts.value)}</kbd></button>
           <div className="ws-settings">
             <ChartTimezoneSelector value={displayTimezone} onChange={changeTimezone} disabled={!!busy} label="Settings chart timezone" />
             <label>
