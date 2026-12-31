@@ -104,6 +104,103 @@ for (const count of [1, 2, 3, 4]) test(`${count} charts retain independent sessi
   expect(errors).toEqual([]); expect(requests).toEqual([]);
 });
 
+// The first canvas on the price axis contains the tick labels, without the hover crosshair.
+const priceAxis = (chart: Locator) => chart.locator(".ws-chart-canvas tr:first-child td:last-child canvas").first();
+const axisImage = (chart: Locator) => priceAxis(chart).evaluate(node => (node as HTMLCanvasElement).toDataURL());
+const timeWindow = (chart: Locator) => chart.evaluate(node => [node.dataset.visibleFrom, node.dataset.visibleTo, node.dataset.visibleBars]);
+
+async function stretchPriceScale(page: Page, chart: Locator) {
+  const axis = priceAxis(chart);
+  await expect(axis).toBeVisible();
+  const original = await axisImage(chart);
+  const box = (await axis.boundingBox())!;
+  await page.mouse.move(box.x + 20, box.y + box.height * .55);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 20, box.y + box.height * .23, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await axisImage(chart)) !== original).toBe(true);
+  return original;
+}
+
+test("Alt+R restores only the focused price scale without fitting the trade or moving replay", async ({ page }) => {
+  const { errors, requests } = await open(page, 2);
+  const first = page.locator('[data-chart-id="chart-1"]'), second = page.locator('[data-chart-id="chart-2"]');
+  await stretchPriceScale(page, second);
+  const secondScale = await axisImage(second);
+  const initial = await timeWindow(first);
+  await first.locator(".ws-plot").hover();
+  await page.mouse.wheel(0, -240);
+  await expect.poll(() => timeWindow(first)).not.toEqual(initial);
+  const zoomed = await timeWindow(first);
+  const original = await stretchPriceScale(page, first);
+  const stretched = await axisImage(first);
+  const plot = (await first.locator(".ws-plot").boundingBox())!;
+  await page.mouse.move(plot.x + 90, plot.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(plot.x + 90, plot.y + 175, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await axisImage(first)) !== stretched).toBe(true);
+  await expect(first).toBeFocused();
+  await page.keyboard.press("Alt+r");
+  await expect.poll(async () => (await axisImage(first)) === original).toBe(true);
+  expect(await timeWindow(first)).toEqual(zoomed);
+  expect(await axisImage(second) === secondScale).toBe(true);
+
+  await page.getByRole("button", { name: "Replay trade", exact: true }).click();
+  const replay = page.getByLabel("Replay time", { exact: true });
+  const cursor = await replay.inputValue();
+  await first.focus(); await page.keyboard.press("f");
+  await expect(first).toHaveClass(/ws-chart-fullscreen/);
+  await expect(first.locator(".ws-chart-state")).toHaveCount(0);
+  await priceAxis(first).waitFor();
+  const fullscreen = await stretchPriceScale(page, first);
+  const replayWindow = await timeWindow(first);
+  await page.keyboard.press("Alt+r");
+  await expect.poll(async () => (await axisImage(first)) === fullscreen).toBe(true);
+  expect(await timeWindow(first)).toEqual(replayWindow);
+  await expect(first).toHaveClass(/ws-chart-fullscreen/);
+  expect(await replay.inputValue()).toBe(cursor);
+  expect(errors).toEqual([]); expect(requests).toEqual([]);
+});
+
+test("Reset price scale accepts independent key and mouse bindings and respects editing and disabled shortcuts", async ({ page }) => {
+  const { errors } = await open(page, 1);
+  const chart = page.locator(".ws-chart");
+  const editor = page.getByRole("dialog", { name: "Keyboard shortcuts", exact: true });
+  const key = editor.getByRole("button", { name: "Set shortcut for Reset price scale", exact: true });
+  const mouse = editor.getByRole("button", { name: "Set mouse shortcut for Reset price scale", exact: true });
+  const close = () => editor.getByRole("button", { name: "Close dialog" }).click();
+  await chart.focus(); await page.keyboard.press("?");
+  await expect(key).toContainText("Alt + R");
+  await key.click(); await key.press("Alt+y");
+  await mouse.click(); await mouse.click({ button: "middle" });
+  await close();
+  await page.reload();
+  await expect(chart).toHaveAttribute("data-visible-from", /\d+/);
+  await chart.focus(); await page.keyboard.press("?");
+  await expect(key).toContainText("Alt + Y");
+  await expect(mouse).toContainText("Middle Click");
+  await close();
+  await showTakeaways(page);
+  const original = await stretchPriceScale(page, chart);
+  await page.keyboard.press("Alt+r");
+  await page.getByRole("textbox", { name: "Takeaways", exact: true }).press("Alt+y");
+  expect(await axisImage(chart) !== original).toBe(true);
+  await chart.focus(); await page.keyboard.press("Alt+y");
+  await expect.poll(async () => (await axisImage(chart)) === original).toBe(true);
+  await stretchPriceScale(page, chart);
+  await chart.locator(".ws-plot").click({ button: "middle" });
+  await expect.poll(async () => (await axisImage(chart)) === original).toBe(true);
+  await page.keyboard.press("?");
+  await editor.getByLabel("Enable keyboard shortcuts", { exact: true }).uncheck();
+  await close();
+  await stretchPriceScale(page, chart);
+  await page.keyboard.press("Alt+y");
+  await chart.locator(".ws-plot").click({ button: "middle" });
+  expect(await axisImage(chart) !== original).toBe(true);
+  expect(errors).toEqual([]);
+});
+
 test("chart actions use focused shortcuts, preserve Before entry guards, and ignore typing", async ({ page }) => {
   const { errors } = await open(page);
   const chart = page.locator('[data-chart-id="chart-2"]'), first = page.locator('[data-chart-id="chart-1"]');

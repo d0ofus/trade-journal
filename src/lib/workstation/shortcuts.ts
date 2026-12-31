@@ -39,6 +39,7 @@ export const commands: Command[] = [
   { id: "shortcuts.help", label: "Keyboard shortcuts", scope: "chart", binding: "?" },
   { id: "chart.beforeTrade", label: "Before Trade", scope: "chart", binding: "Shift+B" },
   { id: "chart.fit", label: "Fit Trade", scope: "chart", binding: "Shift+T" },
+  { id: "chart.resetPriceScale", label: "Reset price scale", scope: "chart", binding: "Alt+R" },
   { id: "chart.session", label: "Toggle trading hours", scope: "chart", binding: "Shift+E" },
   { id: "chart.labels", label: "Toggle execution labels", scope: "chart", binding: "Shift+L" },
   { id: "chart.comparison", label: "Toggle index comparison", scope: "chart", binding: "Shift+I" },
@@ -98,7 +99,7 @@ export function restoreShortcuts(value: unknown): ShortcutPreferences {
   const bindings: Record<string, string | null> = {};
   for (const command of commands) {
     const candidate = saved.bindings?.[command.id] === undefined ? command.binding : saved.bindings[command.id];
-    const newDefault = ["chart.beforeTrade", "chart.fit", "chart.session", "chart.comparison", "chart.labels", "panel.journal"].includes(command.id);
+    const newDefault = ["chart.beforeTrade", "chart.fit", "chart.resetPriceScale", "chart.session", "chart.comparison", "chart.labels", "panel.journal"].includes(command.id);
     const defaultConflict = newDefault && saved.bindings?.[command.id] === undefined && typeof candidate === "string" && savedBindings.has(candidate);
     bindings[command.id] = typeof candidate === "string" && !bindingProblem(candidate) && !used.has(candidate) && !defaultConflict ? candidate : null;
     if (bindings[command.id]) used.add(bindings[command.id]!);

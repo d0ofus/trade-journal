@@ -808,10 +808,11 @@ export function TradesWorkstation({
     } else if (id.startsWith("panel.")) {
       setFullscreenChart(null);
       showPanel(id.slice(6) as "executions" | "evidence" | "drawings");
-    } else if (id === "chart.beforeTrade" || id === "chart.fit" || id === "chart.session" || id === "chart.comparison" || id === "chart.labels") {
+    } else if (id === "chart.beforeTrade" || id === "chart.fit" || id === "chart.resetPriceScale" || id === "chart.session" || id === "chart.comparison" || id === "chart.labels") {
       const handle = handles.current.get(chartId);
       if (id === "chart.beforeTrade") handle?.beforeTrade();
       else if (id === "chart.fit") handle?.fit();
+      else if (id === "chart.resetPriceScale") handle?.resetPriceScale();
       else if (id === "chart.comparison") handle?.toggleComparison();
       else if (id === "chart.labels") handle?.toggleLabels();
       else handle?.toggleSession();

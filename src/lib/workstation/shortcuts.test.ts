@@ -89,6 +89,21 @@ test("conflicts, reserved browser keys and corrupt saved preferences are handled
   assert.equal(keyBinding(key("Dead", { isComposing: true })), null);
 });
 
+test("Alt+R resets only a focused chart's price scale and respects saved shortcuts", () => {
+  const id = "chart.resetPriceScale", event = key("r", { altKey: true });
+  const prefs = restoreShortcuts({ version: 1, singleKeys: false, bindings: { "chart.fit": "Shift+T" } });
+  assert.equal(matchCommand(event, prefs, "chart")?.id, id);
+  assert.equal(matchCommand(event, prefs, "workstation"), undefined);
+  assert.equal(matchCommand(event, { ...prefs, enabled: false }, "chart"), undefined);
+  assert.match(bindingConflict("tool.ray", "Alt+R", prefs)!, /Reset price scale/);
+  const saved = restoreShortcuts({ version: 1, bindings: { "trade.next": "Alt+R" } });
+  assert.equal(saved.bindings[id], null);
+  assert.equal(saved.bindings["trade.next"], "Alt+R");
+  assert.equal(restoreShortcuts({ version: 1, bindings: { [id]: null } }).bindings[id], null);
+  assert.equal(matchCommand(key("r"), defaultShortcuts(), "chart")?.tool, "ray");
+  assert.equal(matchCommand(key("T", { shiftKey: true }), defaultShortcuts(), "chart")?.id, "chart.fit");
+});
+
 test("new chart actions have scoped defaults and preserve existing customized keys", () => {
   const prefs = defaultShortcuts();
   for (const [letter, id] of [["B", "chart.beforeTrade"], ["T", "chart.fit"], ["E", "chart.session"]]) {

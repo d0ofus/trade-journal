@@ -65,6 +65,7 @@ export type ChartHandle = {
   capture: (light?: boolean, scale?: number) => Promise<HTMLCanvasElement>;
   captureFrame: () => CaptureFrame;
   fit: () => void;
+  resetPriceScale: () => void;
   beforeTrade: () => void;
   toggleSession: () => void;
   toggleComparison: () => void;
@@ -721,6 +722,10 @@ export function TradeChart(input: Props) {
       }
     };
     window.addEventListener("workstation-crosshair", sync);
+    const resetPriceScale = () => {
+      candles.priceScale().setAutoScale(true);
+      paint();
+    };
     const fit = () => {
       focusedWindow.current = null;
       focusedTarget.current = null;
@@ -738,8 +743,7 @@ export function TradeChart(input: Props) {
       if (to > from)
         api.timeScale().setVisibleRange({ from: asTime(from), to: asTime(to) });
       else api.timeScale().fitContent();
-      candles.priceScale().applyOptions({ autoScale: true });
-      paint();
+      resetPriceScale();
     };
     fitRef.current = fit;
     const navigate = (
@@ -824,6 +828,7 @@ export function TradeChart(input: Props) {
         paintRef.current();
       },
       fit: () => { autoPages.current = 0; requestFit.current(); },
+      resetPriceScale,
       beforeTrade: () => {
         const p = latest.current;
         if (beforeEntryBoundary(p.trade, p.panel.interval, historyResult.current.session) === null) return;
